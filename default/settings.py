@@ -202,3 +202,10 @@ SAGE_CLIENT_SECRET = os.getenv('SAGE_CLIENT_SECRET')
 
 TOURIST_TAX_PER_NIGHT = 2.0  # Flat rate per night for tourist tax calculation
 TT_CHECK = int(os.getenv('TT_CHECK'))
+# WhatsApp Cloud API webhook (main.py::whatsapp_webhook, 15 November 2026; klt-web's
+# WHATSAPP_PLAN.md). META_APP_SECRET is our Meta app's secret, the same value klt-web holds: Meta
+# signs every webhook with it (X-Hub-Signature-256). META_WEBHOOK_VERIFY_TOKEN is any string we
+# choose, entered in the app's webhook settings too: Meta sends it back once, when the callback
+# address is saved, to check the address is ours.
+META_APP_SECRET = os.getenv('META_APP_SECRET', '').strip()
+META_WEBHOOK_VERIFY_TOKEN = os.getenv('META_WEBHOOK_VERIFY_TOKEN', '').strip()

@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import hmac
 
 from flask import Flask, request
 from markupsafe import escape
@@ -8,7 +9,7 @@ from revolut import revolut_order_state, verify_revolut_payload_signature
 from default.settings import (
     REVOLUT_BOOKING_DEPOSIT_WEBHOOK_SIGNING_KEY,
     REVOLUT_BUSINESS_TRANSFER_WEBHOOK_SIGNING_KEY, WISE_WEBHOOK_PUBLIC_KEY,
-    SAGE_CLIENT_ID, SAGE_CLIENT_SECRET, KLT_WEBHOOK_URL,
+    SAGE_CLIENT_ID, SAGE_CLIENT_SECRET, KLT_WEBHOOK_URL, META_APP_SECRET, META_WEBHOOK_VERIFY_TOKEN,
 )
 from correspondence.self.functions import contact_self
 from postgres_bookings import (
@@ -22,6 +23,8 @@ from postgres_bookings import (
 from postgres_business_payouts import mark_transfer_paid, mark_transfer_failed
 from sage_oauth import exchange_code_for_tokens
 from wise import verify_wise_payload_signature, log_invalid_wise_callback
+from whatsapp import read_events, signature_is_valid
+from postgres_whatsapp import record_statuses, record_stops
 
 
 app = Flask(__name__)
@@ -307,6 +310,41 @@ def sage_oauth_callback():
     expires_at = datetime.now(timezone.utc) + timedelta(seconds=tokens['expires_in'])
     mark_sage_connected(tokens['access_token'], tokens['refresh_token'], expires_at)
     return _sage_result_page("Sage One connected successfully.", return_url)
+
+
+@app.route("/whatsapp/webhook", methods=["GET", "POST"])
+def whatsapp_webhook():
+    """Meta's WhatsApp Cloud API webhook (15 November 2026; klt-web's WHATSAPP_PLAN.md), the callback
+    address in our Meta app's webhook settings. GET is Meta checking the address is ours when it is
+    saved: it sends back META_WEBHOOK_VERIFY_TOKEN and expects hub.challenge in reply. POST is a
+    delivery, signed with our app's secret (whatsapp.py): delivery statuses of the messages klt-web
+    sent, and guests stopping our reminders, written into klt-web's tables (postgres_whatsapp.py).
+
+    An unsigned or wrongly signed POST is refused with 403 and nothing else: the address is public. A
+    failure while recording answers 500, so Meta delivers the same events again later (it retries
+    for up to 7 days), and staff are emailed once per failure."""
+    if request.method == 'GET':
+        token = request.args.get('hub.verify_token', '')
+        if request.args.get('hub.mode') == 'subscribe' and META_WEBHOOK_VERIFY_TOKEN \
+                and hmac.compare_digest(token, META_WEBHOOK_VERIFY_TOKEN):
+            return request.args.get('hub.challenge', ''), 200
+        return '', 403
+
+    if not signature_is_valid(request.data, request.headers.get('X-Hub-Signature-256', ''), META_APP_SECRET):
+        print('whatsapp route: refused a delivery without a valid signature', flush=True)
+        return '', 403
+    try:
+        statuses, stops = read_events(json.loads(request.data or b'{}'))
+        found = record_statuses(statuses) if statuses else 0
+        if stops:
+            record_stops(stops)
+        for status in statuses:
+            print(f"whatsapp route: {status['status']} {status['wamid']}{' - ' + status['error'] if status['error'] else ''}", flush=True)
+        print(f"whatsapp route: {len(statuses)} statuses ({found} ours), {len(stops)} stops", flush=True)
+    except Exception as e:
+        _contact_self_for_error(f"WhatsApp webhook: {e}", request.data.decode('utf-8', errors='replace'), {})
+        return '', 500
+    return '', 200
 
 
 def _sage_result_page(message: str, return_url: str) -> str:
