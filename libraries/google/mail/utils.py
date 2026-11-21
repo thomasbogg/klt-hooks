@@ -23,8 +23,11 @@ def get_google_mail_connection(account: GoogleAccount | None = None) -> GoogleAP
     apiKwargs = {
         'api': 'gmail', 
         'version': 'v1', 
-        'scopes': ['https://www.googleapis.com/auth/gmail.modify',
-                   'https://mail.google.com/']
+        # Send only (21 November 2026, klt-web's SECURITY_AUDIT_NOV2026.md): klt-hooks only ever
+        # sends (correspondence/self/functions.py::contact_self, its error emails), and the
+        # Workspace's domain-wide delegation for the service account lists gmail.send, gmail.readonly
+        # and drive - Google refuses a token for anything else. It asked for full Gmail until then.
+        'scopes': ['https://www.googleapis.com/auth/gmail.send']
     }
     return get_google_api_connection(account, **apiKwargs)
 
