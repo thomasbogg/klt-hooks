@@ -9,7 +9,7 @@ from revolut import revolut_order_state, verify_revolut_payload_signature
 from default.settings import (
     REVOLUT_BOOKING_DEPOSIT_WEBHOOK_SIGNING_KEY,
     REVOLUT_BUSINESS_TRANSFER_WEBHOOK_SIGNING_KEY, WISE_WEBHOOK_PUBLIC_KEY,
-    SAGE_CLIENT_ID, SAGE_CLIENT_SECRET, KLT_WEBHOOK_URL, META_APP_SECRET, META_WEBHOOK_VERIFY_TOKEN,
+    META_APP_SECRET, META_WEBHOOK_VERIFY_TOKEN,
 )
 from correspondence.self.functions import contact_self
 from postgres_bookings import (
@@ -17,11 +17,10 @@ from postgres_bookings import (
     mark_payment_paid, mark_payment_failed, mark_balance_payment_in_progress, mark_balance_payment_paid,
     mark_balance_payment_failed, mark_tourist_tax_in_progress, mark_tourist_tax_paid, mark_tourist_tax_failed,
     mark_supplementary_payment_in_progress, mark_supplementary_payment_authenticated,
-    mark_supplementary_payment_paid, mark_supplementary_payment_failed, mark_sage_connected,
+    mark_supplementary_payment_paid, mark_supplementary_payment_failed,
     mark_owner_invoice_in_progress, mark_owner_invoice_paid, mark_owner_invoice_failed,
 )
 from postgres_business_payouts import mark_transfer_paid, mark_transfer_failed
-from sage_oauth import exchange_code_for_tokens
 from wise import verify_wise_payload_signature, log_invalid_wise_callback
 from whatsapp import read_events, signature_is_valid
 from postgres_whatsapp import record_statuses, record_stops
@@ -214,9 +213,9 @@ def revolut_business_oauth_callback():
     """Where Revolut's Business API OAuth2 consent redirect lands after Thomas approves
     application access in the Revolut Business app - a one-time bootstrap step (getting the first
     refresh_token), not a recurring webhook. klt-hooks is the only publicly-reachable HTTPS URL in
-    this system, same reasoning as sage_oauth_callback below.
+    this system.
 
-    Deliberately does NOT do the code->token exchange itself, unlike sage_oauth_callback - that
+    Deliberately does NOT do the code->token exchange itself - that
     exchange needs the same RS256 client-assertion JWT signing klt-web already has for its ongoing
     refresh-token flow (libraries/banking/revolut_business.py::generate_client_assertion), and
     duplicating a private-key-holding crypto implementation across two separately-deployed services
@@ -263,53 +262,10 @@ def wise_balance_update_callback():
     return {"status": "ok"}, 200
 
 
-@app.route("/sage/oauth-callback", methods=["GET"])
-def sage_oauth_callback():
-    """Where klt-web's staff/views.py::StaffSageConnectView sends Sage's OAuth2 authorization
-    redirect (2026-09-09, per Thomas). klt-web only ever runs as 127.0.0.1 on someone's own
-    machine (see CLAUDE.md), never a real deployed URL - klt-hooks is the only piece of this
-    system with a real, publicly-reachable HTTPS URL, so it's the redirect target instead, exactly
-    the same "publicly reachable, writes into klt-web's Postgres" role it already plays for
-    Revolut/Wise. Unlike those, this is a GET a human's own browser lands on directly (not a
-    server-to-server webhook), so it renders a small confirmation page rather than returning a
-    bare status code - Thomas is sitting there watching this happen.
-
-    `state` is klt-web's own Settings page URL, round-tripped unchanged through Sage's redirect
-    (StaffSageConnectView put it there) - used only as the "return to Settings" link on the
-    confirmation page below, never trusted for anything else. Restricted to http(s) as basic
-    open-redirect hygiene, though the practical risk is low - reaching this point at all already
-    requires a genuine Sage authorization_code, which only exists after Thomas himself logs in and
-    consents on Sage's own site."""
-    state = request.args.get('state', '')
-    return_url = state if state.startswith(('http://', 'https://')) else ''
-    code = request.args.get('code')
-    error = request.args.get('error')
-
-    if error or not code:
-        _contact_self_for_error(
-            f"Sage OAuth callback error: {error or 'no code returned'}",
-            request.query_string.decode(), dict(request.headers),
-        )
-        return _sage_result_page(f"Sage One connection failed: {error or 'no authorization code returned'}.", return_url)
-
-    # Must exactly match the redirect_uri StaffSageConnectView used to build the authorize
-    # request - Sage validates the two match, same as any standard OAuth2 implementation. Built
-    # from KLT_WEBHOOK_URL (env var), NOT request.base_url/request.url - Railway terminates TLS at
-    # its edge and forwards plain HTTP internally, so Flask's own idea of "this request's scheme"
-    # can report http:// even though the public URL (and what StaffSageConnectView sent Sage) was
-    # https://, silently breaking the exact-match check this endpoint has no Werkzeug ProxyFix
-    # middleware to correct.
-    redirect_uri = f'{KLT_WEBHOOK_URL}sage/oauth-callback'
-    tokens = exchange_code_for_tokens(SAGE_CLIENT_ID, SAGE_CLIENT_SECRET, code, redirect_uri)
-    if tokens is None:
-        _contact_self_for_error(
-            "Sage OAuth token exchange failed", request.query_string.decode(), dict(request.headers),
-        )
-        return _sage_result_page("Sage One connection failed: token exchange was rejected.", return_url)
-
-    expires_at = datetime.now(timezone.utc) + timedelta(seconds=tokens['expires_in'])
-    mark_sage_connected(tokens['access_token'], tokens['refresh_token'], expires_at)
-    return _sage_result_page("Sage One connected successfully.", return_url)
+# /sage/oauth-callback was retired on 21 November 2026 (klt-web's SECURITY_AUDIT_NOV2026.md): owner
+# invoicing moved from Sage One to TOConline on 2 November, so nothing uses the connection, and the
+# callback stored whatever tokens a Sage authorization code gave without checking `state` - anyone with
+# a Sage account could have connected theirs in our place. See git history for it and sage_oauth.py.
 
 
 @app.route("/whatsapp/webhook", methods=["GET", "POST"])
@@ -346,10 +302,6 @@ def whatsapp_webhook():
         return '', 500
     return '', 200
 
-
-def _sage_result_page(message: str, return_url: str) -> str:
-    link = f'<p><a href="{escape(return_url)}">Return to Settings</a></p>' if return_url else ''
-    return f"<html><body><p>{escape(message)}</p>{link}</body></html>"
 
 
 def _contact_self_for_error(e: str, data: str, headers: dict) -> None:

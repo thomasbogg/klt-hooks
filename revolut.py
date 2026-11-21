@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import time
 
 import requests
 from werkzeug.datastructures import Headers
@@ -10,7 +11,16 @@ from default.settings import REVOLUT_MERCHANT_API_SECRET_KEY
 MERCHANT_ORDER_URL = 'https://merchant.revolut.com/api/1.0/orders/{}'
 
 
-def verify_revolut_payload_signature(headers: Headers, raw_data: bytes, signing_secret: str) -> bool:
+# A signed call more than this far from now is refused, as Revolut's own guide advises: a webhook
+# captured once cannot be sent again later (a replay). 21 November 2026, klt-web's SECURITY_AUDIT_NOV2026.md.
+TIMESTAMP_TOLERANCE_SECONDS = 5 * 60
+# At most one "invalid callback" email in this long: anyone who finds the address can send
+# headers that fail the check, and each used to send an email.
+INVALID_ALERT_EVERY_SECONDS = 60 * 60
+_last_invalid_alert = {'at': 0.0, 'held_back': 0}
+
+
+def verify_revolut_payload_signature(headers: Headers, raw_data: bytes, signing_secret: str, now: float | None = None) -> bool:
     timestamp = headers.get('Revolut-Request-Timestamp')
     received_signature = headers.get('Revolut-Signature')
     if not timestamp or not received_signature:
@@ -19,21 +29,38 @@ def verify_revolut_payload_signature(headers: Headers, raw_data: bytes, signing_
         return False
     payload_to_sign = 'v1.' + timestamp + '.' + raw_data.decode('utf-8')
     signature = 'v1=' + hmac.new(bytes(signing_secret, 'utf-8'), msg = bytes(payload_to_sign, 'utf-8'), digestmod = hashlib.sha256).hexdigest()
-    isRevolut = hmac.compare_digest(signature.encode(), received_signature.encode())
+    # Revolut-Signature can carry more than one signature (comma-separated) while a key is rotated.
+    isRevolut = any(hmac.compare_digest(signature.encode(), part.strip().encode()) for part in received_signature.split(','))
     if not isRevolut:
-        log_invalid_revolut_callback(timestamp, payload_to_sign, signature, received_signature)
-    return isRevolut
+        log_invalid_revolut_callback(timestamp, signature, received_signature, now=now)
+        return False
+    try:
+        sent_at = int(timestamp) / 1000
+    except ValueError:
+        return False
+    if abs((now if now is not None else time.time()) - sent_at) > TIMESTAMP_TOLERANCE_SECONDS:
+        print(f"revolut: refused a correctly signed call {int((now or time.time()) - sent_at)}s from now (a replay, or a clock far out)", flush=True)
+        return False
+    return True
 
 
-def log_invalid_revolut_callback(timestamp, payload_to_sign, signature, received_signature):
+def log_invalid_revolut_callback(timestamp, signature, received_signature, now: float | None = None):
+    """Emails that a call failed the signature check - at most once an hour, saying how many more
+    came in between. The payload itself is not put in the email."""
+    now = now if now is not None else time.time()
+    if now - _last_invalid_alert['at'] < INVALID_ALERT_EVERY_SECONDS:
+        _last_invalid_alert['held_back'] += 1
+        print("revolut: invalid callback (alert already sent this hour)", flush=True)
+        return
+    held_back, _last_invalid_alert['held_back'], _last_invalid_alert['at'] = _last_invalid_alert['held_back'], 0, now
     contact_self(
         subject="Invalid Revolut callback received",
         body=(
-            "Received an invalid Revolut callback. The payload signature verification failed.\n"
+            "Received a Revolut callback whose signature did not check out, so it was refused.\n"
             f"Timestamp: {timestamp}\n"
-            f"Payload to sign: {payload_to_sign}\n"
             f"Calculated signature: {signature}\n"
             f"Received signature: {received_signature}"
+            + (f"\n{held_back} more came in since the last alert." if held_back else '')
         ),
     )
 
