@@ -6,7 +6,9 @@ path only, see postgres_bookings.py's own docstring for why).
 Schema is owned by klt-web's Django migrations (finance/models.py::PayoutRecord,
 finance/migrations/0007_payoutrecord_revolut_fields.py; and, since 2026-10-18, finance/models.py::
 MonthEndTransfer - a month-end settlement paid through Revolut, one row per currency sent - whose
-table finance_month_end_transfers is tried when no per-booking payout matches the transfer id). This module has no migration-time safety
+table finance_month_end_transfers is tried when no per-booking payout matches the transfer id; and, since
+2026-11-29, staff/models.py::StaffPayTransfer - staff pay, Edenred card loads and Christmas or holiday
+pay, table staff_pay_transfers - tried last). This module has no migration-time safety
 net against a future column rename there - if this starts failing after a klt-web schema change,
 check finance/models.py::PayoutRecord first.
 """
@@ -32,8 +34,9 @@ def _connect():
 
 
 # The tables a Revolut Business transfer of ours can be recorded in, tried in this order: a
-# per-booking payout, then a month-end settlement (klt-web, 2026-10-18).
-TRANSFER_TABLES = ('finance_payout_records', 'finance_month_end_transfers')
+# per-booking payout, a month-end settlement (klt-web, 2026-10-18), then staff pay (2026-11-29). Each
+# has status, last_event_type and failed_at columns.
+TRANSFER_TABLES = ('finance_payout_records', 'finance_month_end_transfers', 'staff_pay_transfers')
 
 
 def _update_transfer(transfer_id: str, assignments: str) -> bool:
