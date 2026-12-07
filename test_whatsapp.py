@@ -74,6 +74,7 @@ class RouteTests(unittest.TestCase):
             mock.patch.object(self.main, 'META_WEBHOOK_VERIFY_TOKEN', 'verify-me'),
             mock.patch.object(self.main, 'record_statuses', return_value=1),
             mock.patch.object(self.main, 'record_stops'),
+            mock.patch.object(self.main, 'record_chats', return_value=0),
             mock.patch.object(self.main, '_contact_self_for_error'),
         ]
         for patch in patches:
@@ -90,12 +91,13 @@ class RouteTests(unittest.TestCase):
     def test_a_signed_delivery_is_recorded(self):
         raw, header = _signed(_delivery(
             statuses=[{'id': 'wamid.A', 'status': 'read', 'timestamp': '1763251200'}],
-            messages=[{'from': '351912345678', 'type': 'button', 'button': {'payload': 'STOP'}}],
+            messages=[{'from': '351912345678', 'id': 'wamid.S', 'type': 'button', 'button': {'payload': 'STOP'}}],
         ))
         response = self.client.post('/whatsapp/webhook', data=raw, headers={'X-Hub-Signature-256': header}, content_type='application/json')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.main.record_statuses.call_args.args[0][0]['wamid'], 'wamid.A')
         self.main.record_stops.assert_called_once_with(['+351912345678'])
+        self.assertEqual(self.main.record_chats.call_args.args[0][0]['phone'], '+351912345678')
 
     def test_an_unsigned_delivery_is_refused_and_nothing_recorded(self):
         raw, _ = _signed(_delivery(messages=[{'from': '351912345678', 'type': 'text', 'text': {'body': 'stop'}}]))
@@ -110,6 +112,52 @@ class RouteTests(unittest.TestCase):
         response = self.client.post('/whatsapp/webhook', data=raw, headers={'X-Hub-Signature-256': header}, content_type='application/json')
         self.assertEqual(response.status_code, 500)
         self.main._contact_self_for_error.assert_called_once()
+
+    def test_the_failure_email_never_carries_the_messages(self):
+        self.main.record_chats.side_effect = RuntimeError('value too long: "see you at 4"')
+        raw, header = _signed(_delivery(messages=[{'from': '351912345678', 'id': 'wamid.B', 'type': 'text', 'text': {'body': 'see you at 4'}}]))
+        response = self.client.post('/whatsapp/webhook', data=raw, headers={'X-Hub-Signature-256': header}, content_type='application/json')
+        self.assertEqual(response.status_code, 500)
+        sent = repr(self.main._contact_self_for_error.call_args)
+        self.assertNotIn('see you at 4', sent)
+        self.assertNotIn('351912345678', sent)
+
+
+class ReadChatsTests(unittest.TestCase):
+    def test_their_messages_and_our_replies_from_the_app(self):
+        payload = _delivery(messages=[
+            {'from': '351912345678', 'id': 'wamid.1', 'timestamp': '1796600000', 'type': 'text', 'text': {'body': 'Hello!'}},
+            {'from': '351912345678', 'id': 'wamid.2', 'timestamp': '1796600001', 'type': 'image', 'image': {'caption': 'The door'}},
+            {'from': '351912345678', 'id': 'wamid.3', 'timestamp': '1796600002', 'type': 'audio', 'audio': {}},
+        ])
+        payload['entry'][0]['changes'].append({'field': 'smb_message_echoes', 'value': {'message_echoes': [
+            {'from': '351935769935', 'to': '351912345678', 'id': 'wamid.4', 'timestamp': '1796600003', 'type': 'text', 'text': {'body': 'Hi!'}},
+        ]}})
+        chats = whatsapp.read_chats(payload)
+        self.assertEqual([(c['phone'], c['direction'], c['kind'], c['text'], c['wamid']) for c in chats], [
+            ('+351912345678', 'in', 'text', 'Hello!', 'wamid.1'),
+            ('+351912345678', 'in', 'image', 'The door', 'wamid.2'),
+            ('+351912345678', 'in', 'audio', '', 'wamid.3'),
+            ('+351912345678', 'out', 'text', 'Hi!', 'wamid.4'),
+        ])
+        self.assertEqual(chats[0]['at'].year, 2026)
+
+    def test_statuses_other_fields_and_rubbish_are_not_chats(self):
+        self.assertEqual(whatsapp.read_chats(_delivery(statuses=[{'id': 'wamid.A', 'status': 'read', 'timestamp': '1'}])), [])
+        self.assertEqual(whatsapp.read_chats(_delivery(messages=[{'from': 'x', 'id': 'w', 'type': 'text'}, {'from': '351', 'type': 'text'}])), [])
+        self.assertEqual(whatsapp.read_chats({'entry': [{'changes': [{'field': 'history', 'value': {}}]}]}), [])
+        self.assertEqual(whatsapp.read_chats({}), [])
+
+
+class NormalisedPhoneTests(unittest.TestCase):
+    """postgres_whatsapp.normalised_phone, klt-web's guests/whatsapp.py::normalised_phone copied."""
+    def test_as_klt_web_reads_a_number(self):
+        from postgres_whatsapp import normalised_phone
+        self.assertEqual(normalised_phone('+351 912 345 678'), '+351912345678')
+        self.assertEqual(normalised_phone('00351-912-345-678'), '+351912345678')
+        self.assertEqual(normalised_phone('tel:+44 (0)7700 900123'), '+447700900123')
+        self.assertEqual(normalised_phone('912 345 678'), '')
+        self.assertEqual(normalised_phone(None), '')
 
 
 if __name__ == '__main__':

@@ -22,8 +22,8 @@ from postgres_bookings import (
 )
 from postgres_business_payouts import mark_transfer_paid, mark_transfer_failed
 from wise import verify_wise_payload_signature, log_invalid_wise_callback
-from whatsapp import read_events, signature_is_valid
-from postgres_whatsapp import record_statuses, record_stops
+from whatsapp import read_chats, read_events, signature_is_valid
+from postgres_whatsapp import record_chats, record_statuses, record_stops
 
 
 app = Flask(__name__)
@@ -274,7 +274,9 @@ def whatsapp_webhook():
     address in our Meta app's webhook settings. GET is Meta checking the address is ours when it is
     saved: it sends back META_WEBHOOK_VERIFY_TOKEN and expects hub.challenge in reply. POST is a
     delivery, signed with our app's secret (whatsapp.py): delivery statuses of the messages klt-web
-    sent, and guests stopping our reminders, written into klt-web's tables (postgres_whatsapp.py).
+    sent, guests stopping our reminders, and (since 7 December 2026) a current guest's conversation
+    with the number, both sides, written into klt-web's tables (postgres_whatsapp.py). The number is
+    Thomas's personal WhatsApp too: no message's words or number are ever printed or emailed here.
 
     An unsigned or wrongly signed POST is refused with 403 and nothing else: the address is public. A
     failure while recording answers 500, so Meta delivers the same events again later (it retries
@@ -290,15 +292,19 @@ def whatsapp_webhook():
         print('whatsapp route: refused a delivery without a valid signature', flush=True)
         return '', 403
     try:
-        statuses, stops = read_events(json.loads(request.data or b'{}'))
+        payload = json.loads(request.data or b'{}')
+        statuses, stops = read_events(payload)
+        chats = read_chats(payload)
         found = record_statuses(statuses) if statuses else 0
         if stops:
             record_stops(stops)
+        kept = record_chats(chats) if chats else 0
         for status in statuses:
             print(f"whatsapp route: {status['status']} {status['wamid']}{' - ' + status['error'] if status['error'] else ''}", flush=True)
-        print(f"whatsapp route: {len(statuses)} statuses ({found} ours), {len(stops)} stops", flush=True)
+        print(f"whatsapp route: {len(statuses)} statuses ({found} ours), {len(stops)} stops, {len(chats)} messages ({kept} kept)", flush=True)
     except Exception as e:
-        _contact_self_for_error(f"WhatsApp webhook: {e}", request.data.decode('utf-8', errors='replace'), {})
+        # Not the delivery itself: it can hold anyone's messages to Thomas's personal number.
+        _contact_self_for_error(f"WhatsApp webhook: {type(e).__name__}", '(the delivery is left out: it can hold personal messages)', {})
         return '', 500
     return '', 200
 

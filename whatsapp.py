@@ -7,8 +7,13 @@ the raw body. A delivery is {"object": "whatsapp_business_account", "entry": [{"
 "messages", "value": {...}}]}]}, the value carrying "statuses" (how a message we sent is getting on)
 and "messages" (what a guest sent us). Only two things are acted on: a status, and a guest stopping
 our reminders - the "Stop reminders" button on every template (its payload STOP, klt-web's
-communications/whatsapp_cloud.py::STOP_PAYLOAD) or a reply of just "stop". Everything else a guest
-writes is read in the WhatsApp Business app, as now.
+communications/whatsapp_cloud.py::STOP_PAYLOAD) or a reply of just "stop".
+
+Since 7 December 2026 (klt-web's WHATSAPP_PLAN.md stage 6) the conversations themselves are read too
+(read_chats): what someone writes to the number ("messages"), and what Thomas writes from the WhatsApp
+Business app (the "smb_message_echoes" field, as the number is on the app and the platform at once).
+postgres_whatsapp.py::record_chats keeps only a current or recent guest's: the number is Thomas's
+personal WhatsApp too, so nothing else is written anywhere, nor printed.
 
 https://developers.facebook.com/docs/graph-api/webhooks/getting-started#event-notifications
 https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview
@@ -74,3 +79,49 @@ def read_events(payload: dict):
                 if sender.isdigit() and _is_stop(message):
                     stops.append('+' + sender)
     return statuses, stops
+
+
+# Where a message keeps its words, by type: the text itself, or a photo's, video's or document's caption.
+_CAPTIONED = ('image', 'video', 'document')
+
+
+def _chat_text(message: dict) -> str:
+    kind = message.get('type')
+    if kind == 'text':
+        return (message.get('text') or {}).get('body') or ''
+    if kind in _CAPTIONED:
+        return (message.get(kind) or {}).get('caption') or ''
+    if kind == 'button':
+        return (message.get('button') or {}).get('text') or ''
+    if kind == 'interactive':
+        reply = message.get('interactive') or {}
+        return ((reply.get('button_reply') or reply.get('list_reply') or {}).get('title')) or ''
+    if kind == 'reaction':
+        return (message.get('reaction') or {}).get('emoji') or ''
+    return ''
+
+
+def read_chats(payload: dict):
+    """Every message of a conversation in a delivery, as dicts of phone (international form, the other
+    party's), direction ('in' from them, 'out' from us), kind (Meta's type), text, wamid and at.
+    Anything malformed is skipped."""
+    chats = []
+    for entry in payload.get('entry') or []:
+        for change in entry.get('changes') or []:
+            field = change.get('field')
+            value = change.get('value') or {}
+            if field == 'messages':
+                found, party, direction = value.get('messages') or [], 'from', 'in'
+            elif field == 'smb_message_echoes':
+                found, party, direction = value.get('message_echoes') or [], 'to', 'out'
+            else:
+                continue
+            for message in found:
+                number = str(message.get(party) or '')
+                if not number.isdigit() or not message.get('id') or not message.get('type'):
+                    continue
+                chats.append({
+                    'phone': '+' + number, 'direction': direction, 'kind': str(message['type'])[:20],
+                    'text': _chat_text(message), 'wamid': message['id'], 'at': _when(message.get('timestamp')),
+                })
+    return chats
