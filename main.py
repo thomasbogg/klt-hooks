@@ -19,6 +19,7 @@ from postgres_bookings import (
     mark_supplementary_payment_in_progress, mark_supplementary_payment_authenticated,
     mark_supplementary_payment_paid, mark_supplementary_payment_failed,
     mark_owner_invoice_in_progress, mark_owner_invoice_paid, mark_owner_invoice_failed,
+    nudge_bank_transfer_matching,
 )
 from postgres_business_payouts import mark_transfer_paid, mark_transfer_failed
 from wise import verify_wise_payload_signature, log_invalid_wise_callback
@@ -171,13 +172,29 @@ def revolut_business_transfer_callback():
     via POST /1.0/pay surfaces here as a "transaction", not under any "transfer" key the original
     guess used): {"data": {"id", "new_state", "old_state", "request_id"}, "event":
     "TransactionStateChanged", "timestamp"} - the transaction id and state are nested under `data`,
-    not top-level."""
+    not top-level.
+
+    Also TransactionCreated, whose `data` is the whole transaction: an incoming payment ('topup') wakes
+    klt-web's bank transfer matching (nudge_bank_transfer_matching), as does any transaction klt-web did
+    not send completing."""
     try:
         if verify_revolut_payload_signature(request.headers, request.data, REVOLUT_BUSINESS_TRANSFER_WEBHOOK_SIGNING_KEY):
             payload = json.loads(request.data)
-            transfer_id = payload.get('data', {}).get('id')
-            state = payload.get('data', {}).get('new_state')
-            request_id = payload.get('data', {}).get('request_id') or ''
+            data = payload.get('data') or {}
+            transfer_id = data.get('id')
+            state = data.get('new_state')
+            request_id = data.get('request_id') or ''
+
+            # Money coming in (klt-web's BANK_TRANSFER_PLAN.md, 9 December 2026): a guest's transfer is a
+            # new 'topup' transaction, or one that completes later. klt-web is only woken to look -
+            # it reads what arrived from Revolut's own API.
+            if payload.get('event') == 'TransactionCreated':
+                if data.get('type') == 'topup':
+                    nudge_bank_transfer_matching()
+                    print(f"business transfer route: incoming transaction={transfer_id} - bank transfer matching woken", flush=True)
+                return ('', 204)
+            if state == 'completed' and not request_id.startswith(('payout-', 'month-end-')):
+                nudge_bank_transfer_matching()
 
             # Revolut sends this event for every transaction on the business account, not only
             # klt-web's. klt-web's own transfers carry a request_id of payout-<reference> or

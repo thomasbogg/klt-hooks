@@ -598,3 +598,14 @@ def mark_sage_connected(access_token: str, refresh_token: str, expires_at) -> No
                 (access_token, refresh_token, expires_at),
             )
         conn.commit()
+
+
+def nudge_bank_transfer_matching() -> None:
+    """Money came into one of our Revolut Business accounts (the business-transfer webhook): stamps
+    klt-web's booking_transfer_accounts.nudged_at, and klt-web's scheduler runs match_bank_transfers
+    at its next tick rather than within 5 minutes (klt-web's BANK_TRANSFER_PLAN.md, 9 December 2026).
+    Nothing more: klt-web reads the money from Revolut's own API, never from this webhook's word."""
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("UPDATE booking_transfer_accounts SET nudged_at = now()")
+        conn.commit()
