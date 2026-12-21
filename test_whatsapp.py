@@ -162,3 +162,25 @@ class NormalisedPhoneTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DecideTests(unittest.TestCase):
+    """postgres_whatsapp.decide: which messages klt-web gets (klt-web's whatsapp_replies.py)."""
+    def test_a_guests_messages_are_always_kept(self):
+        from postgres_whatsapp import decide
+        for direction in ('in', 'out'):
+            self.assertEqual(decide(direction, guest=True, known=True, talking=False), (True, False))
+
+    def test_a_new_number_is_kept_and_a_known_one_dropped(self):
+        from postgres_whatsapp import decide
+        self.assertEqual(decide('in', guest=False, known=False, talking=False), (True, False))
+        self.assertEqual(decide('in', guest=False, known=True, talking=True), (False, False))
+
+    def test_thomas_writing_first_makes_a_number_known(self):
+        from postgres_whatsapp import decide
+        self.assertEqual(decide('out', guest=False, known=False, talking=False), (False, True))
+        self.assertEqual(decide('out', guest=False, known=False, talking=True), (True, False))
+
+    def test_the_hash_is_klt_webs(self):
+        from postgres_whatsapp import number_hash
+        self.assertEqual(number_hash('+351912345678'), hashlib.sha256(b'+351912345678').hexdigest())

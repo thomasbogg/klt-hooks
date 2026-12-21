@@ -12,8 +12,10 @@ communications/whatsapp_cloud.py::STOP_PAYLOAD) or a reply of just "stop".
 Since 7 December 2026 (klt-web's WHATSAPP_PLAN.md stage 6) the conversations themselves are read too
 (read_chats): what someone writes to the number ("messages"), and what Thomas writes from the WhatsApp
 Business app (the "smb_message_echoes" field, as the number is on the app and the platform at once).
-postgres_whatsapp.py::record_chats keeps only a current or recent guest's: the number is Thomas's
-personal WhatsApp too, so nothing else is written anywhere, nor printed.
+postgres_whatsapp.py::record_chats keeps only a current or recent guest's, and (since 21 December 2026)
+one with a number Thomas has never written to, which klt-web deletes within minutes when Claude finds
+it is not about a stay: the number is Thomas's personal WhatsApp too, so nothing else is written
+anywhere, nor printed.
 
 https://developers.facebook.com/docs/graph-api/webhooks/getting-started#event-notifications
 https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/overview

@@ -4,6 +4,7 @@ communications.models.WhatsAppMessage (communications_whatsapp_messages),
 guests.models.WhatsAppContact (guests_whatsapp_contacts) and communications.models.WhatsAppChat
 (communications_whatsapp_chats) - check those first if this starts failing after a klt-web change.
 """
+import hashlib
 import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -64,10 +65,11 @@ def record_stops(phones) -> None:
 
 
 # --- Conversations (7 December 2026, klt-web's WHATSAPP_PLAN.md stage 6) ---
-# A message is kept only when its number is the lead guest's on a guest booking (not an owner stay)
+# A message is kept when its number is the lead guest's on a guest booking (not an owner stay)
 # that is confirmed or holding its dates, and ends today or later or ended up to 30 days ago - klt-web's
-# communications/whatsapp_chats.py::keep_number, the same rule: change both together. The number is
-# Thomas's personal WhatsApp too; any other conversation is dropped here, unwritten and unprinted.
+# communications/whatsapp_chats.py::keep_number, the same rule: change both together - or, since 21
+# December 2026, when it is with a number Thomas has never written to (below). The number is Thomas's
+# personal WhatsApp too; any other conversation is dropped here, unwritten and unprinted.
 DAYS_AFTER_DEPARTURE = 30
 # klt-web's env_settings.VALID_BOOKING_STATUSES + PROVISIONAL_BOOKING_STATUSES.
 _KEPT_STATUSES = ['Booking confirmed', 'Awaiting payment', 'Awaiting approval']
@@ -97,18 +99,60 @@ def _is_current_guest(cur, phone: str) -> bool:
     return any(normalised_phone(row[0]) == phone for row in cur.fetchall())
 
 
+# --- Numbers Thomas has never written to (21 December 2026, klt-web's communications/whatsapp_replies.py) ---
+# Their messages are kept too, for Claude to tell an enquiry from a personal message: klt-web deletes
+# the conversation within minutes when it is not about a stay, and remembers the number in
+# communications_whatsapp_known_numbers, as does Thomas writing to a number from the app first. A known
+# number's messages are dropped here, unwritten. Kept as SHA-256 of the number, never the number:
+# klt-web's communications/whatsapp_chats.py::number_hash, the same - change both together.
+
+
+def number_hash(phone: str) -> str:
+    return hashlib.sha256(phone.encode()).hexdigest()
+
+
+def decide(direction: str, guest: bool, known: bool, talking: bool):
+    """(keep, remember) for one message: keep it in klt-web, and remember its number as known.
+
+    A guest's is always kept. Otherwise a message from them is kept unless the number is known; one
+    from Thomas (from the app) is kept when the conversation is already kept (`talking`: an enquiry, or
+    a message klt-web has yet to look at), and otherwise drops and makes the number known."""
+    if guest:
+        return True, False
+    if direction == 'in':
+        return not known, False
+    return (True, False) if talking else (False, True)
+
+
 def record_chats(chats) -> int:
-    """Writes each message of a current or recent guest's conversation (whatsapp.py::read_chats) into
-    klt-web, once (Meta may deliver one twice). Returns how many were written; the rest are dropped."""
+    """Writes each message of a current or recent guest's conversation (whatsapp.py::read_chats), or of
+    one with a number Thomas has never written to, into klt-web, once (Meta may deliver one twice).
+    Returns how many were written; the rest are dropped."""
     now = datetime.now(timezone.utc)
     kept = 0
     with _connect() as conn:
         with conn.cursor() as cur:
-            known = {}
+            guests = {}
             for chat in chats:
-                if chat['phone'] not in known:
-                    known[chat['phone']] = _is_current_guest(cur, chat['phone'])
-                if not known[chat['phone']]:
+                phone = chat['phone']
+                if phone not in guests:
+                    guests[phone] = _is_current_guest(cur, phone)
+                known = talking = False
+                if not guests[phone]:
+                    cur.execute('SELECT 1 FROM communications_whatsapp_known_numbers WHERE number_hash = %s', (number_hash(phone),))
+                    known = cur.fetchone() is not None
+                    cur.execute('SELECT 1 FROM communications_whatsapp_chats WHERE phone = %s LIMIT 1', (phone,))
+                    talking = cur.fetchone() is not None
+                keep, remember = decide(chat['direction'], guests[phone], known, talking)
+                if remember:
+                    cur.execute(
+                        """
+                        INSERT INTO communications_whatsapp_known_numbers (number_hash, reason, created_at)
+                        VALUES (%s, 'replied', %s) ON CONFLICT (number_hash) DO NOTHING
+                        """,
+                        (number_hash(phone), now),
+                    )
+                if not keep:
                     continue
                 cur.execute(
                     """
