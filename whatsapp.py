@@ -7,7 +7,7 @@ the raw body. A delivery is {"object": "whatsapp_business_account", "entry": [{"
 "messages", "value": {...}}]}]}, the value carrying "statuses" (how a message we sent is getting on)
 and "messages" (what a guest sent us). Only two things are acted on: a status, and a guest stopping
 our reminders - the "Stop reminders" button on every template (its payload STOP, klt-web's
-communications/whatsapp_cloud.py::STOP_PAYLOAD) or a reply of just "stop".
+communications/whatsapp_cloud.py::STOP_PAYLOAD) or a reply of just "stop", or the same in Portuguese or French (STOP_WORDS).
 
 Since 7 December 2026 (klt-web's WHATSAPP_PLAN.md stage 6) the conversations themselves are read too
 (read_chats): what someone writes to the number ("messages"), and what Thomas writes from the WhatsApp
@@ -22,10 +22,17 @@ https://developers.facebook.com/documentation/business-messaging/whatsapp/webhoo
 """
 import hashlib
 import hmac
+import unicodedata
 from datetime import datetime, timezone
 
 STOP_PAYLOAD = 'STOP'
-STOP_WORDS = {'stop', 'stop reminders'}
+# The whole of a reply that is a stop, as _plain() leaves it: no accents, capitals or closing full stop. The
+# longer ones are the words on klt-web's buttons (whatsapp_cloud.py: STOP_BUTTONS, OWNER_INVITE_TEXTS).
+STOP_WORDS = {
+    'stop', 'stop reminders', 'stop messages',
+    'parar', 'pare', 'parar lembretes', 'parar mensagens',
+    'arreter', 'arretez', 'arreter les rappels', 'arreter les messages',
+}
 STATUSES = ('sent', 'delivered', 'read', 'failed')
 
 
@@ -51,13 +58,19 @@ def _error_text(errors) -> str:
     return '; '.join(parts)
 
 
+def _plain(text) -> str:
+    """"Arrêter !" as "arreter": what is compared with STOP_WORDS."""
+    letters = unicodedata.normalize('NFKD', str(text or ''))
+    return ' '.join(''.join(c for c in letters if not unicodedata.combining(c)).lower().strip(' \t\r\n.!"\'').split())
+
+
 def _is_stop(message: dict) -> bool:
     kind = message.get('type')
     if kind == 'button':
         button = message.get('button') or {}
-        return button.get('payload') == STOP_PAYLOAD or (button.get('text') or '').strip().lower() in STOP_WORDS
+        return button.get('payload') == STOP_PAYLOAD or _plain(button.get('text')) in STOP_WORDS
     if kind == 'text':
-        return ((message.get('text') or {}).get('body') or '').strip().lower() in STOP_WORDS
+        return _plain((message.get('text') or {}).get('body')) in STOP_WORDS
     return False
 
 

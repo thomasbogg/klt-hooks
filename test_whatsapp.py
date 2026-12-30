@@ -57,6 +57,17 @@ class ReadEventsTests(unittest.TestCase):
         ]))
         self.assertEqual(stops, ['+351912345678', '+447700900123'])
 
+    def test_a_typed_stop_counts_in_portuguese_and_french_only_as_the_whole_reply(self):
+        def stops(body):
+            return whatsapp.read_events(_delivery(messages=[{'from': '351912345678', 'type': 'text', 'text': {'body': body}}]))[1]
+
+        for body in ('STOP!', 'Parar', 'parar.', 'Pare', 'Parar lembretes', 'Arrêter', 'arreter', 'ARRÊTER !', 'arre\u0302ter', 'Arrêtez.', 'Arrêter les  rappels'):
+            with self.subTest(body=body):
+                self.assertEqual(stops(body), ['+351912345678'])
+        for body in ('', '!', None, 'Onde posso parar o carro?', 'O elevador vai parar?', "Le bus va s'arrêter où ?", 'Para', 'Arrêt'):
+            with self.subTest(body=body):
+                self.assertEqual(stops(body), [])
+
     def test_other_fields_and_rubbish_are_ignored(self):
         self.assertEqual(whatsapp.read_events({'entry': [{'changes': [{'field': 'history', 'value': {}}]}]}), ([], []))
         self.assertEqual(whatsapp.read_events({}), ([], []))
